@@ -16,6 +16,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # Cancela o job se passar de 5 minutos
 
     steps:
       - name: Baixar o código do repositório

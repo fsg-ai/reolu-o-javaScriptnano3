@@ -1,132 +1,83 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Especificações da Máquina Temporária (GitHub Actions)</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0d1117;
-      color: #e6edf3;
-      padding: 2rem 1rem;
-      display: flex;
-      justify-content: center;
-    }
-    .container {
-      width: 100%;
-      max-width: 820px;
-    }
-    header {
-      margin-bottom: 1.5rem;
-      border-bottom: 1px solid #30363d;
-      padding-bottom: 1rem;
-    }
-    h1 { font-size: 1.6rem; margin-bottom: 0.3rem; }
-    .timestamp { color: #8b949e; font-size: 0.9rem; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 1rem;
-    }
-    .card {
-      background: #161b22;
-      border: 1px solid #30363d;
-      border-radius: 8px;
-      padding: 1.1rem;
-    }
-    .card h2 {
-      font-size: 0.85rem;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #58a6ff;
-      margin-bottom: 0.5rem;
-    }
-    .value {
-      font-size: 1.25rem;
-      font-weight: 600;
-      margin-bottom: 0.25rem;
-      word-break: break-word;
-    }
-    .detail {
-      font-size: 0.85rem;
-      color: #8b949e;
-    }
-    .error {
-      background: #3d1c1c;
-      border: 1px solid #f85149;
-      padding: 1rem;
-      border-radius: 8px;
-      color: #ffb3b3;
-    }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header>
-      <h1>Especificações da VM (GitHub Actions)</h1>
-      <p class="timestamp" id="timestamp">Carregando dados...</p>
-    </header>
+name: Coletar Info da VM e Publicar no Pages
 
-    <div class="grid" id="grid"></div>
-  </div>
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch: # Permite rodar manualmente quando quiser
 
-  <script>
-    async function carregarDados() {
-      const grid = document.getElementById("grid");
-      const timestamp = document.getElementById("timestamp");
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 
-      try {
-        // O timestamp na URL evita que o navegador mostre cache antigo após um novo deploy
-        const res = await fetch(`./dados.json?v=${Date.now()}`);
-        if (!res.ok) throw new Error("Arquivo dados.json não encontrado.");
-        const d = await res.json();
+jobs:
+  coletar-e-publicar:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
 
-        timestamp.textContent = `Coletado em: ${d.coletado_em_utc}`;
+    steps:
+      - name: Baixar o código do repositório
+        uses: actions/checkout@v4
 
-        const cards = [
-          {
-            titulo: "Processador (CPU)",
-            valor: `${d.cpu_nucleos} vCPUs`,
-            detalhe: d.cpu_modelo
-          },
-          {
-            titulo: "Memória RAM",
-            valor: `${d.ram_total_gb} GB total`,
-            detalhe: `${d.ram_disponivel_gb} GB disponíveis na coleta`
-          },
-          {
-            titulo: "Armazenamento (/)",
-            valor: `${d.disco_total_gb} GB total`,
-            detalhe: `${d.disco_livre_gb} GB livres • ${d.disco_usado_gb} GB usados`
-          },
-          {
-            titulo: "Sistema Operacional",
-            valor: d.sistema_operacional,
-            detalhe: `Kernel ${d.kernel} (${d.arquitetura})`
-          },
-          {
-            titulo: "Ambiente / Host",
-            valor: d.hostname,
-            detalhe: `Python ${d.python_versao}`
+      - name: Coletar especificações da máquina temporária
+        run: |
+          mkdir -p public
+          cp index.html public/index.html
+
+          python3 - << 'EOF'
+          import json, os, platform, shutil, subprocess
+          from datetime import datetime, timezone
+
+          def run_cmd(cmd):
+              try:
+                  return subprocess.check_output(cmd, shell=True, text=True).strip()
+              except Exception:
+                  return "N/A"
+
+          # RAM (via /proc/meminfo no Linux)
+          mem_total_kb = 0
+          mem_avail_kb = 0
+          if os.path.exists("/proc/meminfo"):
+              with open("/proc/meminfo") as f:
+                  for line in f:
+                      if line.startswith("MemTotal:"):
+                          mem_total_kb = int(line.split()[1])
+                      elif line.startswith("MemAvailable:"):
+                          mem_avail_kb = int(line.split()[1])
+
+          # Armazenamento (disco raiz '/')
+          disk = shutil.disk_usage("/")
+
+          info = {
+              "coletado_em_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+              "sistema_operacional": run_cmd("lsb_release -ds 2>/dev/null || cat /etc/os-release | grep PRETTY_NAME | cut -d= -f2 | tr -d '\"'"),
+              "kernel": platform.release(),
+              "arquitetura": platform.machine(),
+              "hostname": platform.node(),
+              "cpu_modelo": run_cmd("lscpu | grep 'Model name' | sed 's/Model name:\\s*//'"),
+              "cpu_nucleos": os.cpu_count(),
+              "ram_total_gb": round(mem_total_kb / (1024**2), 2),
+              "ram_disponivel_gb": round(mem_avail_kb / (1024**2), 2),
+              "disco_total_gb": round(disk.total / (1024**3), 2),
+              "disco_usado_gb": round(disk.used / (1024**3), 2),
+              "disco_livre_gb": round(disk.free / (1024**3), 2),
+              "python_versao": platform.python_version(),
           }
-        ];
 
-        grid.innerHTML = cards.map(c => `
-          <div class="card">
-            <h2>${c.titulo}</h2>
-            <div class="value">${c.valor}</div>
-            <div class="detail">${c.detalhe}</div>
-          </div>
-        `).join("");
-      } catch (err) {
-        timestamp.textContent = "Erro ao carregar";
-        grid.innerHTML = `<div class="error">${err.message}</div>`;
-      }
-    }
+          with open("public/dados.json", "w", encoding="utf-8") as f:
+              json.dump(info, f, indent=2, ensure_ascii=False)
+          EOF
 
-    carregarDados();
-  </script>
-</body>
-</html>
+      - name: Mostrar JSON gerado no log (conferência rápida)
+        run: cat public/dados.json
+
+      - name: Enviar pasta public para o GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './public'
+
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
